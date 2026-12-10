@@ -483,6 +483,34 @@ func (u *User) LockEncryptedPassword(tx *storage.Connection) (string, error) {
 	return *row.EncryptedPassword, nil
 }
 
+// LockMetaData locks the user's row until the transaction ends and reloads
+// user_metadata and app_metadata from it. UpdateUserMetaData and
+// UpdateAppMetaData merge into the copy held in memory, which may be older
+// than the stored row, so call this before any metadata write in the same
+// transaction (including writes made by Confirm or
+// UpdateAppMetaDataProviders). Place the call so the user's row is still
+// locked in the same order relative to other rows as without it, which
+// avoids new deadlocks. Two concurrent updates then merge one after the
+// other instead of the second one dropping the keys written by the first.
+func (u *User) LockMetaData(tx *storage.Connection) error {
+	var row struct {
+		UserMetaData JSONMap `db:"raw_user_meta_data"`
+		AppMetaData  JSONMap `db:"raw_app_meta_data"`
+	}
+	if err := tx.RawQuery(
+		"SELECT raw_user_meta_data, raw_app_meta_data FROM "+u.TableName()+" WHERE id = ? FOR NO KEY UPDATE",
+		u.ID,
+	).First(&row); err != nil {
+		if errors.Cause(err) == sql.ErrNoRows {
+			return UserNotFoundError{}
+		}
+		return errors.Wrap(err, "error locking user")
+	}
+	u.UserMetaData = row.UserMetaData
+	u.AppMetaData = row.AppMetaData
+	return nil
+}
+
 // ClearUnconfirmedPassword removes a password that was set before the user's
 // email was confirmed, since whoever set it may not own the email address.
 func (u *User) ClearUnconfirmedPassword(tx *storage.Connection) error {

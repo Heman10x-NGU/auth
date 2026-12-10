@@ -1184,3 +1184,57 @@ func (ts *AdminTestSuite) TestAdminUserCreateValidationErrors() {
 
 	}
 }
+
+func TestAdminUserUpdateConcurrentMetadata(t *testing.T) {
+	e := newSignInEnv(t, false)
+	u := e.newUser("admin-metadata-concurrent@example.com")
+
+	setMetadata := func(appData, userData map[string]any) func() signInResp {
+		return func() signInResp {
+			return e.do(http.MethodPut, "/admin/users/"+u.ID.String(), e.adminToken(), map[string]any{
+				"app_metadata":  appData,
+				"user_metadata": userData,
+			})
+		}
+	}
+
+	first, second := e.runConcurrent(u,
+		setMetadata(map[string]any{"a": 1}, map[string]any{"c": 3}),
+		setMetadata(map[string]any{"b": 2}, map[string]any{"d": 4}),
+	)
+	require.Equal(t, http.StatusOK, first.code, "first admin update: %v", first.body)
+	require.Equal(t, http.StatusOK, second.code, "second admin update: %v", second.body)
+
+	stored, err := models.FindUserByID(e.api.db, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, float64(1), stored.AppMetaData["a"])
+	require.Equal(t, float64(2), stored.AppMetaData["b"])
+	require.Equal(t, map[string]any{"c": float64(3), "d": float64(4)}, map[string]any(stored.UserMetaData))
+}
+
+func TestAdminUserUpdateConfirmConcurrentMetadata(t *testing.T) {
+	e := newSignInEnv(t, false)
+	u := e.newUser("admin-confirm-metadata-concurrent@example.com")
+	_, token := e.userSession(u)
+
+	// email_confirm writes email_verified to user_metadata before the
+	// request's own user_metadata is merged, so that write must also see
+	// the keys stored by the concurrent PUT /user.
+	userUpdate, adminUpdate := e.runConcurrent(u,
+		func() signInResp {
+			return e.do(http.MethodPut, "/user", token, map[string]any{"data": map[string]any{"a": 1}})
+		},
+		func() signInResp {
+			return e.do(http.MethodPut, "/admin/users/"+u.ID.String(), e.adminToken(), map[string]any{
+				"email_confirm": true,
+				"user_metadata": map[string]any{"c": 3},
+			})
+		},
+	)
+	require.Equal(t, http.StatusOK, userUpdate.code, "PUT /user: %v", userUpdate.body)
+	require.Equal(t, http.StatusOK, adminUpdate.code, "admin update: %v", adminUpdate.body)
+
+	stored, err := models.FindUserByID(e.api.db, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"a": float64(1), "c": float64(3), "email_verified": true}, map[string]any(stored.UserMetaData))
+}

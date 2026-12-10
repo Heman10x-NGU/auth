@@ -205,6 +205,12 @@ func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 
 	err := db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if params.Data != nil || params.AppData != nil {
+			if terr = user.LockMetaData(tx); terr != nil {
+				return apierrors.NewInternalServerError("Error updating user").WithInternalError(terr)
+			}
+		}
+
 		if params.Password != nil {
 			var sessionID *uuid.UUID
 			if session != nil {

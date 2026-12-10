@@ -245,7 +245,21 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
+	// Role, confirmation, and password changes already lock the user's row
+	// before any identity row, and Confirm and the email identity for a first
+	// password write metadata, so lock and reload it first in that case.
+	// Otherwise lock it just before the metadata merge, where the merge's own
+	// UPDATE used to lock the row, so the lock order does not change.
+	setsMetaData := params.AppMetaData != nil || params.UserMetaData != nil
+	lockMetaDataFirst := setsMetaData && (params.Role != "" || params.EmailConfirm || params.PhoneConfirm || params.Password != nil)
+
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if lockMetaDataFirst {
+			if terr := user.LockMetaData(tx); terr != nil {
+				return terr
+			}
+		}
+
 		if params.Role != "" {
 			if terr := user.SetRole(tx, params.Role); terr != nil {
 				return terr
@@ -357,6 +371,12 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 
 		if addingFirstPassword {
 			if terr := a.ensureEmailIdentityForPassword(tx, user); terr != nil {
+				return terr
+			}
+		}
+
+		if setsMetaData && !lockMetaDataFirst {
+			if terr := user.LockMetaData(tx); terr != nil {
 				return terr
 			}
 		}

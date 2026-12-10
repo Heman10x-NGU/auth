@@ -764,3 +764,23 @@ func (ts *UserTestSuite) TestUserUpdatePasswordSendsNotificationEmail() {
 		})
 	}
 }
+
+func TestUserUpdateConcurrentMetadata(t *testing.T) {
+	e := newSignInEnv(t, false)
+	u := e.newUser("metadata-concurrent@example.com")
+	_, token := e.userSession(u)
+
+	setData := func(data map[string]any) func() signInResp {
+		return func() signInResp {
+			return e.do(http.MethodPut, "/user", token, map[string]any{"data": data})
+		}
+	}
+
+	first, second := e.runConcurrent(u, setData(map[string]any{"a": 1}), setData(map[string]any{"b": 2}))
+	require.Equal(t, http.StatusOK, first.code, "first PUT /user: %v", first.body)
+	require.Equal(t, http.StatusOK, second.code, "second PUT /user: %v", second.body)
+
+	stored, err := models.FindUserByID(e.api.db, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"a": float64(1), "b": float64(2)}, map[string]any(stored.UserMetaData))
+}
